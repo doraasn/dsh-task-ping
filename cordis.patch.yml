@@ -1,0 +1,6 @@
+# 任务结束通知：客户端无界面监听器 + 设置页分区，不注册宿主路由、不写存储。
+# name 必须与 package.json 的 name 一致，否则启动会报 duplicate factory registration。
+- insert:
+    - id: task-ping
+      name: '@local/dsh-task-ping'
+      config: {}
