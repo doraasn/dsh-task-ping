@@ -81,6 +81,8 @@ test('发布身份：host package / client module id 一致前缀，client 导�
   assert.equal(captured.id, pkg.name)
   assert.equal(host.name, 'task-ping')
   assert.equal(typeof host.apply, 'function')
+  assert.deepEqual(host.inject, ['webServer'])
+  assert.equal(typeof host.createFocusHandler, 'function')
   assert.deepEqual(exportsObj.inject, ['slots', 'uiWorkspace'])
   assert.equal(typeof exportsObj.apply, 'function')
 })
@@ -249,6 +251,97 @@ test('权限摘要与请求权限容错', async () => {
   globalThis.Notification = undefined
   assert.equal(permissionState(), 'unsupported')
   globalThis.Notification = saved
+})
+
+function makeResponse() {
+  const out = { statusCode: 200, headers: {}, body: null }
+  const res = {
+    get statusCode() { return out.statusCode },
+    set statusCode(value) { out.statusCode = value },
+    setHeader(name, value) { out.headers[name.toLowerCase()] = value },
+    end(text) { out.body = text ? JSON.parse(text) : null },
+  }
+  return { out, res }
+}
+
+test('宿主 focus 路由：仅 Desktop 的 POST 才启动同应用新实例', () => {
+  const calls = []
+  const handler = host.createFocusHandler({
+    isDesktop: () => true,
+    executable: () => 'C:/Apps/DeepSeek Harness.exe',
+    environment: () => ({ ELECTRON_RUN_AS_NODE: '1', KEEP_ME: 'yes' }),
+    spawnProcess: (exe, args, options) => {
+      calls.push({ exe, args, options })
+      return { on() {}, unref() {} }
+    },
+  })
+  const ok = makeResponse()
+  handler({ method: 'POST', url: '/dsh-task-ping/api/focus' }, ok.res)
+  assert.equal(ok.out.statusCode, 200)
+  assert.deepEqual(ok.out.body, { ok: true })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].exe, 'C:/Apps/DeepSeek Harness.exe')
+  assert.deepEqual(calls[0].args, ['dsh://open'])
+  assert.equal(calls[0].options.detached, true)
+  assert.equal(calls[0].options.stdio, 'ignore')
+  assert.equal(calls[0].options.windowsHide, true)
+  assert.equal('ELECTRON_RUN_AS_NODE' in calls[0].options.env, false)
+  assert.equal(calls[0].options.env.KEEP_ME, 'yes')
+
+  const wrongMethod = makeResponse()
+  handler({ method: 'GET', url: '/dsh-task-ping/api/focus' }, wrongMethod.res)
+  assert.equal(wrongMethod.out.statusCode, 405)
+  assert.equal(wrongMethod.out.headers.allow, 'POST')
+  assert.equal(calls.length, 1)
+})
+
+test('宿主 focus 路由：Web 模式不启动进程；apply 注册 prefix 路由', () => {
+  let spawned = false
+  const handler = host.createFocusHandler({
+    isDesktop: () => false,
+    spawnProcess: () => { spawned = true; return { on() {}, unref() {} } },
+  })
+  const out = makeResponse()
+  handler({ method: 'POST', url: '/dsh-task-ping/api/focus' }, out.res)
+  assert.equal(out.out.statusCode, 200)
+  assert.deepEqual(out.out.body, { ok: false, reason: 'not-desktop' })
+  assert.equal(spawned, false)
+
+  let route = null
+  host.apply({ webServer: { register: (value) => { route = value } } })
+  assert.equal(route.kind, 'prefix')
+  assert.equal(route.path, '/dsh-task-ping')
+  const missing = makeResponse()
+  route.handler({ method: 'POST', url: '/dsh-task-ping/api/other' }, missing.res)
+  assert.equal(missing.out.statusCode, 404)
+})
+
+await testAsync('点击通知会请求 Desktop 宿主恢复窗口并带上会话 id', async () => {
+  const { prefs, notifyCompletion } = internals
+  prefs.set({ enabled: true, sound: true })
+  FakeNotification.permission = 'granted'
+  notifications.length = 0
+  const previousLocation = globalThis.location
+  const previousFetch = globalThis.fetch
+  const requests = []
+  globalThis.location = { protocol: 'http:' }
+  globalThis.fetch = (url, options) => {
+    requests.push({ url, options })
+    return Promise.resolve({ ok: true })
+  }
+  try {
+    const before = openedSessions.length
+    notifyCompletion('a', { completionUnread: true }, { displayTitle: '测试会话' })
+    assert.equal(notifications.length, 1)
+    notifications[0].onclick()
+    assert.equal(openedSessions.length, before + 1)
+    assert.deepEqual(requests.map((item) => item.url), ['/dsh-task-ping/api/focus'])
+    assert.equal(requests[0].options.method, 'POST')
+    await Promise.resolve()
+  } finally {
+    globalThis.location = previousLocation
+    globalThis.fetch = previousFetch
+  }
 })
 
 console.log(`\n结果: ${passed} 通过 / 0 失败`)
