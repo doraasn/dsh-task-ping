@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-task-ping",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "DSH 任务结束通知：会话在后台结束时发送系统通知，支持提示音开关、权限引导与测试通知。",
   "type": "module",
   "author": "Y77H",

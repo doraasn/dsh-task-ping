@@ -46,6 +46,7 @@ class FakeNotification {
 globalThis.Notification = FakeNotification
 
 let focused = 0
+const openedSessions = []
 let captured = null
 const fakeWindow = {
   __ModuleLoader__: { load: (mod) => { captured = mod } },
@@ -80,13 +81,16 @@ test('发布身份：host package / client module id 一致前缀，client 导�
   assert.equal(captured.id, pkg.name)
   assert.equal(host.name, 'task-ping')
   assert.equal(typeof host.apply, 'function')
-  assert.deepEqual(exportsObj.inject, ['slots'])
+  assert.deepEqual(exportsObj.inject, ['slots', 'uiWorkspace'])
   assert.equal(typeof exportsObj.apply, 'function')
 })
 
 test('两个 slot 都注册，且 id 一致', () => {
   const registered = new Map()
+  let disposePlugin = null
   exportsObj.apply({
+    uiWorkspace: { openSession: (sessionId) => { openedSessions.push(sessionId) } },
+    effect: (fn) => { disposePlugin = fn() },
     slots: {
       inject: (_name, callback) => callback(),
       register: (spec, component) => { registered.set(spec.name, { spec, component }) },
@@ -96,6 +100,7 @@ test('两个 slot 都注册，且 id 一致', () => {
   assert.equal(registered.get('sidebar.footer.action').spec.id, 'task-ping')
   assert.equal(registered.get('settings.section').spec.order, 60)
   assert.equal(registered.get('settings.section').spec.label(), '任务结束通知')
+  assert.equal(typeof disposePlugin, 'function')
 })
 
 test('偏好：默认启用+提示音，仅持久化非默认值', () => {
@@ -182,7 +187,7 @@ test('状态机：running 保持 true 的 goal 多轮只在最终结束发一次
   assert.equal(completed.length, 1)
 })
 
-test('系统通知：权限未授予不发；授予后标题/正文/提示音/点击聚焦正确', () => {
+test('系统通知：权限未授予不发；点击任务通知跳到对应会话', () => {
   const { prefs, runtime, notifyCompletion } = internals
   prefs.set({ enabled: true, sound: true })
   notifications.length = 0
@@ -198,12 +203,17 @@ test('系统通知：权限未授予不发；授予后标题/正文/提示音/�
   notifications[0].onclick()
   assert.equal(focused, 1)
   assert.equal(notifications[0].closed, true)
+  assert.deepEqual(openedSessions, [], '没有会话 id 的测试通知不应跳转')
 
   notifyCompletion('a', { completionUnread: true, completionFailed: true }, { displayTitle: '测试会话' })
   assert.equal(notifications.length, 2)
   assert.equal(notifications[1].title, 'DSH · 任务失败')
   assert.match(notifications[1].options.body, /测试会话.*执行失败/)
   assert.equal(notifications[1].options.silent, false)
+  notifications[1].onclick()
+  assert.deepEqual(openedSessions, ['a'], '点击任务通知必须带原会话 id 调用 uiWorkspace.openSession')
+  assert.equal(focused, 2)
+  assert.equal(notifications[1].closed, true)
 
   prefs.patch({ sound: false })
   notifyCompletion('a', { completionUnread: true, completionFailed: false }, { displayTitle: '测试会话' })
